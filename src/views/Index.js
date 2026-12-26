@@ -15,255 +15,131 @@
 * The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 */
-import React from "react";
+import React, {useEffect, useRef, useState} from "react";
+import {Link, useSearchParams} from "react-router-dom";
+import {asset, fold, graphUrl, loadFile, number, relationHelp, shortcut} from "../data";
 
-import { useNavigate } from "react-router-dom";
-import { useCompany } from "context/CompanyContext";
+export default function Directory({counts}) {
+  const [params, setParams] = useSearchParams();
+  const query = params.get("q") || "";
+  const input = useRef();
+  const worker = useRef();
+  const generation = useRef(0);
+  const [limit, setLimit] = useState(20);
+  const [response, setResponse] = useState(null);
+  const [retry, setRetry] = useState(0);
 
-import {
-    Card,
-    CardHeader,
-    CardBody,
-    Container,
-    Row,
-    Col, InputGroupText, Input, InputGroup, Button, Spinner
-} from "reactstrap";
-// core components
-import Header from "components/Headers/Header.js";
+  useEffect(() => () => {
+    if (worker.current) worker.current.terminate();
+  }, []);
 
-class IndexClass extends React.Component {
-    state = {
-        search: [],
-        visibleCompanies: 20, // Initial number of companies to show
-        comp_graph: {},
-        isLoading: true
+  useEffect(() => {
+    const token = ++generation.current;
+    const text = fold(query);
+    let active = true;
+    const complete = value => {
+      if (active) setResponse({...value, token});
     };
-
-    componentDidMount() {
-        // Clear company details when on company list page
-        if (this.props.setCompanyDetails) {
-            this.props.setCompanyDetails(null);
+    const search = async () => {
+      try {
+        if (!text && limit === 20) {
+          const rows = await loadFile(asset("lookup/preview.json"));
+          return complete({rows, total: counts.nodes});
         }
+        if (/^[0-9]{8}$/.test(text)) {
+          const shard = await loadFile(asset("lookup/company-" + text.slice(-2) + ".json"));
+          const company = shard[text];
+          if (company) return complete({
+            rows: [[company.name, text, company.incoming, company.outgoing]], total: 1
+          });
+        }
+        if (!active) return;
+        if (!worker.current) worker.current = new Worker(new URL("../search.worker.js", import.meta.url));
+        worker.current.onmessage = ({data}) => {
+          if (data.token === token) complete(data);
+        };
+        worker.current.onerror = () => {
+          worker.current.terminate();
+          worker.current = null;
+          complete({error: "無法啟動搜尋，請重新整理網頁。"});
+        };
+        worker.current.postMessage({token, url: asset("lookup/directory.tsv.gz"), query: text, limit});
+      } catch (error) {
+        complete({error: error.message});
+      }
+    };
+    const timer = window.setTimeout(search, text ? 180 : 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [query, limit, retry, counts.nodes]);
 
-        fetch('https://eric-lam.com/taiwan-company-network/data/graph.json')
-            .then(res => res.json())
-            .then(data => {
-                this.setState({
-                    comp_graph: data,
-                    isLoading: false
-                });
-            })
-            .catch(err => {
-                console.error("Failed to load graph data:", err);
-                this.setState({ isLoading: false });
-            });
-    }
+  function change(value) {
+    setLimit(20);
+    setResponse(null);
+    if (query === value) setRetry(n => n + 1);
+    else setParams(value ? {q: value} : {}, {replace: true});
+  }
 
-
-
-    handleOnClick = (comp) => {
-        this.props.navigate('/graph', {
-            state: { company: comp }
-        })
-
-    }
-
-    render() {
-        const { comp_graph, isLoading } = this.state;
-        const filteredCompanies = Object.keys(comp_graph).filter((comp) => {
-            if (this.state.search.length === 0) {
-                return true;
-            }
-            const searchPattern = new RegExp(this.state.search.map(term => `(?=.*${term})`).join(''), 'i');
-            return comp.match(searchPattern);
-        });
-
-        return (
+  const text = fold(query);
+  const total = !text ? counts.nodes : response && response.total;
+  return (
+    <>
+      <section className="intro">
+        <p className="eyebrow">公司登記資料　／　董監事代表法人</p>
+        <h1>查公司，讀懂法人關係</h1>
+        <p>收錄 <strong>{number(counts.companies)}</strong> 家公司與 <strong>{number(counts.edges)}</strong> 條關係。</p>
+        <form role="search" onSubmit={e => {e.preventDefault(); change(query.trim());}}>
+          <label htmlFor="lookup">公司名稱或統一編號</label>
+          <div className="search">
+            <input id="lookup" type="search" value={query} ref={input} placeholder="例如 台積電"
+              autoComplete="off" onChange={e => change(e.target.value)} />
+            <button className="primary">查詢</button>
+          </div>
+        </form>
+        <div className="examples">
+          {query && <button onClick={() => {change(""); input.current.focus();}}>清除查詢</button>}
+          <span>試試</span>
+          {["台積電", "83196705", "00000016"].map(v =>
+            <button key={v} type="button" onClick={() => change(v)}>{v}</button>)}
+        </div>
+      </section>
+      <section className="results" aria-labelledby="found">
+        <h2 id="found" role="status">
+          {!response ? "查詢中…" : response.error ? "暫時無法查詢" :
+            text ? "找到 " + number(total) + " 筆" : "依關係數排序"}
+        </h2>
+        {!response && text && <p>首次以名稱搜尋會下載約 10 MB 索引，之後可在本頁重複查詢。</p>}
+        {response && response.error && <div role="alert">{response.error} <button onClick={() => setRetry(n => n + 1)}>重試</button></div>}
+        {response && response.rows && <>
+          {shortcut(query) && <p>簡稱對應統編 22099131，其他含相同文字的名稱會分開列出。</p>}
+          {!response.rows.length ? <p className="notice">查無符合的名稱或統編。請試試較短的公司名稱，或確認統編前面的 0。</p> :
             <>
-                <Header />
-                {/* Page content */}
-                <Container className=" mt--7" fluid>
-                    {/* Table */}
-                    {isLoading ? (
-                        <div style={{
-                            display: 'flex',
-                            flexDirection: 'column',
-                            justifyContent: 'center',
-                            alignItems: 'center',
-                            minHeight: '500px'
-                        }}>
-                            <Spinner color="primary" style={{ width: '4rem', height: '4rem' }} type="grow" children="" />
-                            <h3 style={{ marginTop: '30px' }} className="text-muted">Loading company list</h3>
-                        </div>
-                    ) : (
-                        <Row className="fade-in">
-                            <div className=" col">
-                                <Card className="shadow-hover fade-in" style={{
-                                    borderRadius: '12px',
-                                    border: 'none',
-                                    boxShadow: '0 4px 15px rgba(0, 0, 0, 0.1)'
-                                }}>
-                                    <CardHeader style={{
-                                        background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                                        borderRadius: '12px 12px 0 0',
-                                        border: 'none'
-                                    }}>
-                                        <h3 className="mb-0" style={{ color: 'white', fontWeight: '700' }}>
-                                            <i className="fas fa-building mr-2" />
-                                            Company List
-                                        </h3>
-                                        <br />
-                                        <div className="search-container">
-                                            <InputGroup className="search-input-group">
-                                                <InputGroupText>
-                                                    <i className="fas fa-search" />
-                                                </InputGroupText>
-                                                <Input
-                                                    placeholder="Search companies..."
-                                                    type="text"
-                                                    value={this.state.searchText}
-                                                    className="form-control"
-                                                    onChange={(e) => {
-                                                        this.setState({
-                                                            searchText: e.target.value,
-                                                            search: e.target.value.split(' ').filter(Boolean),
-                                                            visibleCompanies: 20
-                                                        });
-                                                    }}
-                                                />
-                                                {this.state.searchText && (
-                                                    <Button
-                                                        color="light"
-                                                        size="sm"
-                                                        style={{
-                                                            position: 'absolute',
-                                                            right: '5px',
-                                                            top: '50%',
-                                                            transform: 'translateY(-50%)',
-                                                            zIndex: 10,
-                                                            borderRadius: '50%',
-                                                            width: '30px',
-                                                            height: '30px',
-                                                            padding: 0
-                                                        }}
-                                                        onClick={() => {
-                                                            this.setState({
-                                                                searchText: '',
-                                                                search: [],
-                                                                visibleCompanies: 20
-                                                            });
-                                                        }}
-                                                    >
-                                                        <i className="fas fa-times" />
-                                                    </Button>
-                                                )}
-                                            </InputGroup>
-                                            {this.state.search.length > 0 && (
-                                                <small className="text-muted mt-2 d-block">
-                                                    Found {filteredCompanies.length} {filteredCompanies.length === 1 ? 'company' : 'companies'}
-                                                </small>
-                                            )}
-                                        </div>
-                                    </CardHeader>
-                                    <CardBody>
-                                        <Row>
-                                            {
-                                                filteredCompanies.slice(0, this.state.visibleCompanies).map((comp, index) => {
-                                                    return (
-                                                        <Col xl="3" md="6" key={comp}
-                                                            className="fade-in"
-                                                            style={{ animationDelay: `${index * 0.05}s` }}>
-                                                            <div
-                                                                className="company-item"
-                                                                onClick={() => this.handleOnClick(comp)}>
-                                                                <div style={{
-                                                                    display: 'flex',
-                                                                    alignItems: 'center',
-                                                                    justifyContent: 'space-between'
-                                                                }}>
-                                                                    <span style={{
-                                                                        fontWeight: '600',
-                                                                        fontSize: '0.95rem',
-                                                                        color: '#32325d'
-                                                                    }}>
-                                                                        {comp}
-                                                                    </span>
-                                                                    <i className="fas fa-arrow-right"
-                                                                        style={{
-                                                                            color: '#5e72e4',
-                                                                            fontSize: '0.85rem',
-                                                                            transition: 'transform 0.2s ease'
-                                                                        }} />
-                                                                </div>
-                                                            </div>
-                                                        </Col>
-                                                    );
-                                                })
-                                            }
-                                        </Row>
-
-                                        {/* Empty State */}
-                                        {filteredCompanies.length === 0 && this.state.search.length > 0 && (
-                                            <div className="text-center py-5 fade-in">
-                                                <i className="fas fa-search" style={{
-                                                    fontSize: '4rem',
-                                                    color: '#d1d5db',
-                                                    marginBottom: '20px'
-                                                }} />
-                                                <h4 style={{ color: '#6b7280' }}>No companies found</h4>
-                                                <p className="text-muted">
-                                                    Try adjusting your search terms
-                                                </p>
-                                                <Button
-                                                    color="primary"
-                                                    outline
-                                                    onClick={() => {
-                                                        this.setState({
-                                                            searchText: '',
-                                                            search: [],
-                                                            visibleCompanies: 20
-                                                        });
-                                                    }}
-                                                >
-                                                    Clear Search
-                                                </Button>
-                                            </div>
-                                        )}
-
-                                        {filteredCompanies.length > this.state.visibleCompanies && (
-                                            <div className="text-center mt-4 fade-in">
-                                                <Button
-                                                    color="primary"
-                                                    size="lg"
-                                                    style={{
-                                                        borderRadius: '50px',
-                                                        padding: '12px 40px',
-                                                        fontWeight: '600',
-                                                        boxShadow: '0 4px 15px rgba(94, 114, 228, 0.3)'
-                                                    }}
-                                                    onClick={() => this.setState(prevState => ({ visibleCompanies: prevState.visibleCompanies + 20 }))}
-                                                >
-                                                    <i className="fas fa-chevron-down mr-2" />
-                                                    Load More Companies
-                                                </Button>
-                                            </div>
-                                        )}
-                                    </CardBody>
-                                </Card>
-                            </div>
-                        </Row>
-                    )}
-                </Container>
-            </>
-        );
-    }
+              <p className="hint">{relationHelp}</p>
+              <ul className="rows">
+                {response.rows.map(([name, id, incoming, outgoing]) =>
+                  <li key={name}>
+                    <Link className="row" to={graphUrl(name, id, query)}>
+                      <div>
+                        <strong>{name}</strong>
+                        <span className="identifier">{id ? "統編 " + id : "無對應明細"}
+                          {id && id === shortcut(query) && <b>簡稱命中</b>}
+                        </span>
+                      </div>
+                      <div className="numbers">
+                        <span>指向本公司 <b>{number(incoming)}</b></span>
+                        <span>本公司指向 <b>{number(outgoing)}</b></span>
+                      </div>
+                      <span className="arrow" aria-hidden="true">›</span>
+                    </Link>
+                  </li>)}
+              </ul>
+              {total > response.rows.length &&
+                <button className="more" onClick={() => setLimit(n => n + 20)}>再看 {Math.min(20, total - response.rows.length)} 筆</button>}
+            </>}
+        </>}
+      </section>
+    </>
+  );
 }
-
-// Wrapper component to use hooks with class component
-function Index(props) {
-    const navigate = useNavigate();
-    const { setCompanyDetails } = useCompany();
-    return <IndexClass {...props} navigate={navigate} setCompanyDetails={setCompanyDetails} />;
-}
-
-export default Index;

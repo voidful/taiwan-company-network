@@ -30,3 +30,6 @@ build
 cache
 /cache
 ./cache
+# Local search index, regenerated before start/build.
+/public/lookup/
+__pycache__/

@@ -1,15 +1,8 @@
 {
-  "short_name": "BLK Design System React",
-  "name": "BLK Design System React by Creative Tim",
-  "icons": [
-    {
-      "src": "favicon.ico",
-      "sizes": "64x64 32x32 24x24 16x16",
-      "type": "image/x-icon"
-    }
-  ],
-  "start_url": "./index.html",
+  "short_name": "公司關係網",
+  "name": "臺灣公司關係網",
+  "start_url": "./",
   "display": "standalone",
-  "theme_color": "#000000",
-  "background_color": "#ffffff"
+  "theme_color": "#103f3b",
+  "background_color": "#f4f6f2"
 }

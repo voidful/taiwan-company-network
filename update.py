@@ -1,157 +1,173 @@
+"""Rebuild the company graph from the ten company-register exports."""
+
+import argparse
+from collections import Counter, defaultdict
+from email.utils import parsedate_to_datetime
 import gzip
+import hashlib
 import json
-from typing import Any, Dict, Iterable, List
-
-import nlp2
-
-DATA_SOURCE_LIST = [
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/00000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/10000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/20000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/30000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/40000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/50000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/60000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/70000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/80000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/90000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-00000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-10000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-20000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-30000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-40000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-50000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-60000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-70000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-80000000.json.gz",
-    "http://ronnywang-twcompany.s3-website-ap-northeast-1.amazonaws.com/files/bussiness-90000000.json.gz",
-]
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
 
 
-def read_source_data(sources: Iterable[str]) -> List[Dict[str, Any]]:
-    """Download and parse raw company data from all sources."""
-
-    result_list: List[Dict[str, Any]] = []
-    for source in sources:
-        print(source)
-        file_path = nlp2.download_file(source, "./cache/")
-        print(file_path)
-        with gzip.open(file_path, "rt", encoding="utf-8") as fp:
-            for line in fp:
-                target_string = line.split(",", 1)[1]
-                target_json = json.loads(target_string)
-                if (
-                    target_json.get("公司狀況") == "核准設立"
-                    and target_json.get("代表人姓名")
-                ):
-                    result_list.append(
-                        {
-                            "id": target_json["id"],
-                            "公司名稱": target_json["公司名稱"],
-                            "資本總額": target_json["資本總額(元)"],
-                            "代表人姓名": target_json["代表人姓名"],
-                            "公司所在地": target_json["公司所在地"],
-                            "董監事名單": target_json["董監事名單"],
-                        }
-                    )
-    return result_list
+BASE = "https://ronnywang-twcompany.s3.ap-northeast-1.amazonaws.com/files/"
+FILES = [f"{digit}0000000.json.gz" for digit in range(10)]
 
 
-def calculate_names(json_list: Iterable[Dict[str, Any]]) -> Dict[str, int]:
-    """Count name appearances across all directors."""
-
-    names_dict: Dict[str, int] = {}
-    for company in json_list:
-        for directors_list in company["董監事名單"]:
-            if "缺" not in directors_list["姓名"] and "解任" not in directors_list["姓名"]:
-                names_dict[directors_list["姓名"]] = (
-                    names_dict.get(directors_list["姓名"], 0) + 1
-                )
-
-    return {k: v for k, v in sorted(names_dict.items(), key=lambda item: item[1], reverse=True)}
-
-
-def calculate_legal_persons(json_list: Iterable[Dict[str, Any]]) -> Dict[str, int]:
-    """Count appearances for legal person entities represented by directors."""
-
-    names_dict: Dict[str, int] = {}
-    for company in json_list:
-        for directors_list in company["董監事名單"]:
-            if directors_list["所代表法人"] != "":
-                names_dict[directors_list["所代表法人"][1]] = (
-                    names_dict.get(directors_list["所代表法人"][1], 0) + 1
-                )
-
-    return {k: v for k, v in sorted(names_dict.items(), key=lambda item: item[1], reverse=True)}
+def fetch(folder):
+    for name in FILES:
+        dest = folder / name
+        with urlopen(BASE + name, timeout=90) as response:
+            if response.status != 200:
+                raise RuntimeError(f"{name}: expected a complete file")
+            modified = parsedate_to_datetime(response.headers["Last-Modified"])
+            digest = hashlib.sha256()
+            with dest.open("xb") as out:
+                for chunk in iter(lambda: response.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                    out.write(chunk)
+        meta = dict(name=name, source=BASE + name, modified=modified.isoformat(),
+                    size=dest.stat().st_size, sha256=digest.hexdigest())
+        (folder / (name + ".info")).write_text(json.dumps(meta), encoding="utf-8")
+        print("Fetched", name, meta["size"], modified, flush=True)
 
 
+def source_rows(folder):
+    for name in FILES:
+        with gzip.open(folder / name, "rb") as f:
+            for line in f:
+                yield json.loads(line.split(b",", 1)[1])
 
 
-
-def normalize_capital(raw_value: str) -> int:
-    """Convert capital amount string into an integer value."""
-
-    return int("0" + raw_value.replace(",", ""))
-
-
-def create_empty_node() -> Dict[str, Any]:
-    """Create a default graph node structure."""
-
-    return {"in": [], "out": []}
+def company_id(raw):
+    value = str(raw).strip()
+    if value.isascii() and value.isdigit() and len(value) <= 8 and int(value):
+        return value.zfill(8)
+    return None
 
 
-def build_graph(json_list: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Create the relationship graph between companies and legal persons."""
+def normalize_capital(raw):
+    digits = str(raw or "").replace(",", "").strip()
+    return int(digits) if digits.isdigit() else None
 
-    legal_persons = calculate_legal_persons(json_list)
-    graph_dict: Dict[str, Dict[str, Any]] = {
-        key: create_empty_node() for key in legal_persons.keys()
+
+def build_snapshot(rows):
+    """Keep IDs distinct even if two companies share a registered name."""
+    details, registrations = {}, {}
+    names = {}
+    counts = Counter()
+    directors = []
+    stats = Counter()
+    for row in rows:
+        stats["sourceRows"] += 1
+        status = row.get("登記現況") or row.get("公司狀況")
+        if status != "核准設立" or not row.get("代表人姓名"):
+            continue
+        cid = company_id(row.get("id"))
+        name = (row.get("公司名稱") or "").strip()
+        if not name or not cid:
+            stats["missingCompanyKey"] += 1
+            continue
+        if cid in names:
+            raise ValueError(f"duplicate company ID {cid}")
+        counts[name] += 1
+        names[cid] = name
+        item = {"id": cid, "資本總額": normalize_capital(row.get("資本總額(元)"))}
+        if row.get("公司狀況") == "核准設立":
+            # Preserve the original fields for the original population.
+            item.update({"代表人姓名": row.get("代表人姓名"), "公司所在地": row.get("公司所在地")})
+            details[cid] = item
+        else:
+            # Added coverage needs only the company identifier and capital.
+            registrations[cid] = item
+        for director in row.get("董監事名單") or []:
+            value = director.get("所代表法人")
+            if not value:
+                continue
+            if not isinstance(value, list) or len(value) != 2:
+                raise ValueError(f"unexpected represented-entity format for {cid}")
+            ident, label = value
+            directors.append((cid, company_id(ident), str(label or "").strip()))
+
+    keys = {cid: name if counts[name] == 1 else f"{name}〔{cid}〕" for cid, name in names.items()}
+    if len(set(keys.values())) != len(keys):
+        raise ValueError("ambiguous company keys")
+    stats["duplicateNameRows"] = len(keys) - len(counts)
+    graph = {key: {"in": [], "out": []} for key in keys.values()}
+    matches = defaultdict(list)
+    seen = set()
+    for target_id, source_id, label in directors:
+        target = keys[target_id]
+        if source_id in keys:
+            source = keys[source_id]
+        elif source_id:
+            # A different ID must not be merged into a same-named company.
+            source = f"{label or '未提供名稱'}〔{source_id}〕"
+        elif label:
+            source = label
+        else:
+            stats["missingEntityKey"] += 1
+            continue
+        pair = (source, target)
+        if pair in seen:
+            if source_id and source in matches.get(target, ()):
+                matches[target].remove(source)
+            continue
+        seen.add(pair)
+        if not source_id:
+            matches[target].append(source)
+        if source not in graph:
+            graph[source] = {"in": [], "out": []}
+        graph[source]["out"].append(target)
+        graph[target]["in"].append(source)
+    stats.update(companies=len(keys), nodes=len(graph), edges=len(seen),
+                 nameOnlyEdges=sum(map(len, matches.values())),
+                 noDetails=len(graph) - len(keys), addedByStatus=len(registrations))
+    return {
+        "graph": graph,
+        "company_details": {keys[k]: v for k, v in details.items()},
+        "registration_details": {keys[k]: v for k, v in registrations.items()},
+        "name_matches": {k: v for k, v in matches.items() if v},
+        "snapshot": {"counts": dict(stats)},
     }
 
-    for company in json_list:
-        company_name = company["公司名稱"]
-        if company_name not in graph_dict:
-            graph_dict[company_name] = create_empty_node()
 
-        for investor in company["董監事名單"]:
-            if investor["所代表法人"] != "" and investor["所代表法人"][1] in graph_dict:
-                investor_name = investor["所代表法人"][1]
-                if investor_name not in graph_dict[company_name]["in"]:
-                    graph_dict[company_name]["in"].append(investor_name)
-                if company_name not in graph_dict[investor_name]["out"]:
-                    graph_dict[investor_name]["out"].append(company_name)
-
-    return graph_dict
-
-
-def build_details(json_list: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Extract company metadata."""
-    details_dict: Dict[str, Dict[str, Any]] = {}
-    for company in json_list:
-        details_dict[company["公司名稱"]] = {
-            "id": company["id"],
-            "資本總額": normalize_capital(company["資本總額"]),
-            "代表人姓名": company["代表人姓名"],
-            "公司所在地": company["公司所在地"],
-        }
-    return details_dict
-
-
-def save_json(data: Dict[str, Any], file_name: str) -> None:
-    """Persist data to a UTF-8 encoded JSON file."""
-
-    with open(file_name, "w", encoding="utf-8") as fp:
-        json.dump(data, fp, ensure_ascii=False, separators=(',', ':'))
+def rebuild(folder, output):
+    files = []
+    for name in FILES:
+        meta = json.loads((folder / (name + ".info")).read_text(encoding="utf-8"))
+        source = folder / name
+        with source.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        if meta["name"] != name or meta["sha256"] != digest:
+            raise ValueError(f"{name}: file checksum mismatch")
+        files.append(meta)
+    data = build_snapshot(source_rows(folder))
+    if not data["company_details"] or not data["registration_details"]:
+        raise ValueError("empty company population, check the source format")
+    data["snapshot"]["files"] = files
+    print(data["snapshot"]["counts"], flush=True)
+    output.mkdir(exist_ok=True, parents=True)
+    with TemporaryDirectory(dir=output) as temp:
+        for key, value in data.items():
+            path = Path(temp) / (key + ".json")
+            with path.open("w", encoding="utf-8") as out:
+                json.dump(value, out, ensure_ascii=False, separators=(",", ":"))
+            if path.stat().st_size >= 100 * 1024**2:
+                raise ValueError(f"{key}: split the file before committing")
+        for path in Path(temp).iterdir():
+            path.replace(output / path.name)
 
 
 if __name__ == "__main__":
-    save_file_name = "./public/data/graph.json"
-    save_details_name = "./public/data/company_details.json"
-    data_list = read_source_data(DATA_SOURCE_LIST)
-    print("total count company:", len(data_list))
-
-    graph_dict = build_graph(data_list)
-    save_json(graph_dict, save_file_name)
-
-    details_dict = build_details(data_list)
-    save_json(details_dict, save_details_name)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-dir", type=Path, help="reuse downloaded files with their .info manifests")
+    parser.add_argument("--output", type=Path, default=Path("public/data"))
+    args = parser.parse_args()
+    if args.source_dir:
+        rebuild(args.source_dir, args.output)
+    else:
+        with TemporaryDirectory() as temp:
+            fetch(Path(temp))
+            rebuild(Path(temp), args.output)

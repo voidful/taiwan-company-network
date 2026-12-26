@@ -24,6 +24,8 @@
   },
   "homepage": "https://eric-lam.com/taiwan-company-network/",
   "scripts": {
+    "prestart": "python3 prepare_web.py",
+    "prebuild": "python3 prepare_web.py",
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",

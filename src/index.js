@@ -17,23 +17,12 @@
 */
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { HashRouter } from "react-router-dom";
+import "./assets/css/directory.css";
+import AdminLayout from "./layouts/Admin";
 
-import "assets/plugins/nucleo/css/nucleo.css";
-import "@fortawesome/fontawesome-free/css/all.min.css";
-import "assets/scss/argon-dashboard-react.scss";
-import "assets/css/custom.css";
-import AdminLayout from "layouts/Admin.js";
-
-import { CompanyProvider } from "context/CompanyContext";
-
-const root = ReactDOM.createRoot(document.getElementById("root"));
-root.render(
-    <CompanyProvider>
-        <BrowserRouter basename={process.env.PUBLIC_URL}>
-            <Routes>
-                <Route path="/*" element={<AdminLayout />} />
-            </Routes>
-        </BrowserRouter>
-    </CompanyProvider>
+ReactDOM.createRoot(document.getElementById("root")).render(
+  <HashRouter>
+    <AdminLayout />
+  </HashRouter>
 );

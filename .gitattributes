@@ -1,0 +1,5 @@
+# These generated single-line snapshots are too large to diff as text.
+public/data/graph.json -diff
+public/data/company_details.json -diff
+public/data/registration_details.json -diff
+public/data/name_matches.json -diff
